@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **MSDF Atlas Studio**! We welcome
 
 1. **Issues First**: For significant new features or breaking changes, please open an Issue to discuss the approach before opening a Pull Request.
 2. **Fork & Branch**: Fork this repository, clone it with submodules, and create a feature branch (`feature/your-feature-name` or `fix/issue-description`).
-3. **Commit Guidelines**: Write clear, descriptive commit messages.
+3. **Commit Guidelines**: Write clear, descriptive commit messages, eg: "fix:" suffix for fixes. 
 4. **Attribution**: When your Pull Request is reviewed and merged, your name and GitHub profile will be added to [CONTRIBUTORS.md](CONTRIBUTORS.md)!
 
 ---
