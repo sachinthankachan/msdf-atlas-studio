@@ -8,22 +8,26 @@ static func export_font_resource(path: String, metadata: Dictionary, atlas_image
 	var kerning: Array = metadata.get("kerning", [])
 
 	var font_file: FontFile = FontFile.new()
-	font_file.multichannel_signed_distance_field = (atlas.get("type", "msdf") == "msdf" or atlas.get("type", "msdf") == "mtsdf")
+	var type_str: String = str(atlas.get("type", "msdf")).to_lower()
+	font_file.multichannel_signed_distance_field = (type_str == "msdf" or type_str == "mtsdf")
 	font_file.msdf_pixel_range = int(round(atlas.get("distanceRange", 4.0)))
-	var font_size: int = int(round(atlas.get("size", 32.0)))
-	if font_size <= 0: font_size = 32
+	var raw_size: float = float(atlas.get("size", 32.0))
+	if raw_size <= 0.0:
+		raw_size = 32.0
+	var font_size: int = max(1, int(round(raw_size)))
 	font_file.msdf_size = font_size
 
 	var _tex_width: int = atlas.get("width", 1024)
 	var tex_height: int = atlas.get("height", 1024)
 
 	var em_size: float = metrics.get("emSize", 1.0)
-	if em_size <= 0.0: em_size = 1.0
-	var scale_factor: float = float(font_size) / em_size
+	if em_size <= 0.0:
+		em_size = 1.0
+	var scale_factor: float = raw_size / em_size
 
 	var ascender: float = metrics.get("ascender", 0.8) * scale_factor
 	var descender: float = metrics.get("descender", -0.2) * scale_factor
-	
+
 	font_file.set_cache_ascent(0, font_size, ascender)
 	font_file.set_cache_descent(0, font_size, abs(descender))
 	font_file.set_cache_underline_position(0, font_size, metrics.get("underlineY", -0.1) * scale_factor)
@@ -34,7 +38,7 @@ static func export_font_resource(path: String, metadata: Dictionary, atlas_image
 
 	for g in glyphs:
 		var unicode: int = g.get("unicode", 0)
-		var advance: float = g.get("advance", 0.0) * font_size
+		var advance: float = g.get("advance", 0.0) * raw_size
 		var ab: Dictionary = g.get("atlasBounds", {})
 		var pb: Dictionary = g.get("planeBounds", {})
 
@@ -53,15 +57,15 @@ static func export_font_resource(path: String, metadata: Dictionary, atlas_image
 			font_file.set_glyph_texture_idx(0, Vector2i(font_size, 0), glyph_idx, 0)
 
 			if pb.has("left") and pb.has("top"):
-				var x_off: float = pb["left"] * font_size
+				var x_off: float = pb["left"] * raw_size
 				# vertical offset points down from the baseline so top bounds become negative
-				var y_off: float = -pb["top"] * font_size
+				var y_off: float = -pb["top"] * raw_size
 				font_file.set_glyph_offset(0, Vector2i(font_size, 0), glyph_idx, Vector2(x_off, y_off))
 
 	for k in kerning:
 		var u1: int = k.get("unicode1", 0)
 		var u2: int = k.get("unicode2", 0)
-		var adv: float = k.get("advance", 0.0) * font_size
+		var adv: float = k.get("advance", 0.0) * raw_size
 		font_file.set_kerning(0, font_size, Vector2i(u1, u2), Vector2(adv, 0))
 
 	var save_err: Error = ResourceSaver.save(font_file, path)
@@ -76,7 +80,7 @@ static func export_font_resource(path: String, metadata: Dictionary, atlas_image
 
 		var outline_thick: float = shader_params.get("outline_thickness", 0.0)
 		if outline_thick > 0.001:
-			label_settings.outline_size = max(1, int(round(outline_thick * font_size * 0.25)))
+			label_settings.outline_size = max(1, int(round(outline_thick * raw_size * 0.25)))
 			label_settings.outline_color = shader_params.get("outline_color", Color.BLACK)
 
 		var shadow_col: Color = shader_params.get("shadow_color", Color(0, 0, 0, 0))
@@ -92,19 +96,26 @@ static func export_font_resource(path: String, metadata: Dictionary, atlas_image
 				s_off = shader_params.get("shadow_offset", Vector2(3.0, 3.0))
 			label_settings.shadow_offset = s_off
 			var s_soft: float = shader_params.get("shadow_softness", 0.03)
-			label_settings.shadow_size = max(1, int(round(s_soft * font_size * 2.0)))
+			label_settings.shadow_size = max(1, int(round(s_soft * raw_size * 2.0)))
 
 		var out_dir: String = path.get_base_dir()
 		var base_name: String = path.get_file().get_basename()
 		var ls_path: String = out_dir.path_join(base_name + "_label_settings.tres")
-		ResourceSaver.save(label_settings, ls_path)
+		var ls_err: Error = ResourceSaver.save(label_settings, ls_path)
+		if ls_err != OK:
+			return ls_err
 
 		var shader_res = load("res://shaders/msdf_text_renderer.gdshader")
-		if shader_res:
+		if shader_res is Shader:
+			var embedded_shader := Shader.new()
+			embedded_shader.code = (shader_res as Shader).code
+			var type_map := {"sdf": 0, "psdf": 1, "msdf": 2, "mtsdf": 3}
+			var field_type_code: int = type_map.get(type_str, 2)
+
 			var mat: ShaderMaterial = ShaderMaterial.new()
-			mat.shader = shader_res
+			mat.shader = embedded_shader
 			mat.set_shader_parameter("is_shadow", false)
-			mat.set_shader_parameter("field_type", atlas.get("type_code", 2) if atlas.has("type_code") else 2)
+			mat.set_shader_parameter("field_type", field_type_code)
 			mat.set_shader_parameter("px_range", atlas.get("distanceRange", 4.0))
 			mat.set_shader_parameter("text_color", shader_params.get("text_color", Color.WHITE))
 			mat.set_shader_parameter("outline_color", shader_params.get("outline_color", Color.BLACK))
@@ -113,6 +124,8 @@ static func export_font_resource(path: String, metadata: Dictionary, atlas_image
 			mat.set_shader_parameter("shadow_color", shader_params.get("shadow_color", Color(0, 0, 0, 0.5)))
 			mat.set_shader_parameter("shadow_softness", shader_params.get("shadow_softness", 0.03))
 			var mat_path: String = out_dir.path_join(base_name + "_material.tres")
-			ResourceSaver.save(mat, mat_path)
+			var mat_err: Error = ResourceSaver.save(mat, mat_path)
+			if mat_err != OK:
+				return mat_err
 
 	return OK

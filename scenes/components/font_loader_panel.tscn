@@ -34,7 +34,7 @@ editable = false
 [node name="BrowseButton" type="Button" parent="PrimaryFontContainer" unique_id=971392046]
 custom_minimum_size = Vector2(75, 28)
 layout_mode = 2
-tooltip_text = "Browse filesystem for a .ttf, .otf, or .woff font file."
+tooltip_text = "Browse filesystem for a .ttf or .otf font file."
 text = "Browse"
 
 [node name="BundledFontButton" type="Button" parent="." unique_id=1266117328]

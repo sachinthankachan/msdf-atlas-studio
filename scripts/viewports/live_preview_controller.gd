@@ -77,6 +77,8 @@ func _ready() -> void:
 	if app_state:
 		app_state.generation_completed.connect(_on_generation_completed)
 		app_state.shader_params_changed.connect(_on_shader_params_changed)
+		if app_state.has_signal("kerning_updated"):
+			app_state.kerning_updated.connect(_on_kerning_updated)
 		if not app_state.current_metadata.is_empty():
 			_build_lookups(app_state.current_metadata)
 
@@ -111,6 +113,15 @@ func _on_generation_completed(_image: Image, metadata: Dictionary) -> void:
 
 func _on_shader_params_changed() -> void:
 	_update_shader_uniforms()
+	rebuild_text()
+
+func _on_kerning_updated(kerning: Array) -> void:
+	kerning_lookup.clear()
+	for k in kerning:
+		var u1: int = k.get("unicode1", 0)
+		var u2: int = k.get("unicode2", 0)
+		var adv: float = k.get("advance", 0.0)
+		kerning_lookup[Vector2i(u1, u2)] = adv
 	rebuild_text()
 
 func _build_lookups(metadata: Dictionary) -> void:
@@ -167,8 +178,6 @@ func _update_shader_uniforms() -> void:
 	text_material.set_shader_parameter("outline_color", o_col)
 	text_material.set_shader_parameter("outline_thickness", o_thick)
 	text_material.set_shader_parameter("outline_inward", o_inward)
-	if cur_tex:
-		text_material.set_shader_parameter("msdf_texture", cur_tex)
 
 	shadow_material.set_shader_parameter("is_shadow", true)
 	shadow_material.set_shader_parameter("field_type", ft)
@@ -177,8 +186,6 @@ func _update_shader_uniforms() -> void:
 	shadow_material.set_shader_parameter("shadow_softness", s_soft)
 	shadow_material.set_shader_parameter("outline_thickness", o_thick)
 	shadow_material.set_shader_parameter("outline_inward", o_inward)
-	if cur_tex:
-		shadow_material.set_shader_parameter("msdf_texture", cur_tex)
 
 func rebuild_text() -> void:
 	if glyph_lookup.is_empty() or not app_state or not app_state.current_texture:
@@ -239,6 +246,15 @@ func rebuild_text() -> void:
 		for i in range(line_str.length()):
 			var c: String = line_str[i]
 			var code: int = c.unicode_at(0)
+
+			if code == 13:
+				continue
+
+			if code == 9:
+				prev_char_code = 0
+				var tab_sp: float = glyph_lookup[32].get("advance", 0.3) * font_size_pt if glyph_lookup.has(32) else font_size_pt * 0.3
+				cursor.x += tab_sp * 4.0
+				continue
 
 			if code == 32:
 				prev_char_code = 0

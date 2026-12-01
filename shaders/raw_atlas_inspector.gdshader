@@ -31,18 +31,20 @@ void fragment() {
             col.r = channel_r ? tex.r : 0.0;
             col.g = channel_g ? tex.g : 0.0;
             col.b = channel_b ? tex.b : 0.0;
-            col.a = 1.0;
+            col.a = channel_a ? tex.a : 1.0;
         }
         COLOR = col;
     } else if (view_mode == 1) {
-        vec3 normal_vec = normalize(max(tex.rgb * 2.0 - 1.0, vec3(0.0001)));
+        vec3 raw_vec = tex.rgb * 2.0 - 1.0;
+        float len = length(raw_vec);
+        vec3 normal_vec = len > 0.0001 ? (raw_vec / len) : vec3(0.0);
         COLOR = vec4(normal_vec * 0.5 + 0.5, 1.0);
     } else if (view_mode == 2) {
         float med = get_median(tex.r, tex.g, tex.b);
         COLOR = vec4(vec3(med), 1.0);
     } else if (view_mode == 3) {
         // empty space shows a magenta checker pattern to inspect packing efficiency
-        bool is_empty = (tex.r < 0.001 && tex.g < 0.001 && tex.b < 0.001 && tex.a < 0.001);
+        bool is_empty = (tex.r < 0.001 && tex.g < 0.001 && tex.b < 0.001);
         if (is_empty) {
             vec2 pos = floor(UV * vec2(textureSize(atlas_texture, 0)) / checker_scale);
             float pattern = mod(pos.x + pos.y, 2.0);

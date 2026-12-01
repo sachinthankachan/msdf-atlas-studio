@@ -11,6 +11,7 @@ signal status_message_updated(message: String)
 signal codepoints_changed(count: int)
 signal generation_cancelled()
 signal project_loaded(path: String)
+signal kerning_updated(kerning: Array)
 
 var generator = null
 var current_project_path: String = ""
@@ -52,6 +53,7 @@ var shader_params: Dictionary = {
 
 var generation_start_time: int = 0
 var last_generation_duration_ms: int = 0
+var _kerning_job_token: int = 0
 
 func _init() -> void:
 	set_preset_ascii()
@@ -105,7 +107,7 @@ func _read_font_bytes(path: String) -> PackedByteArray:
 	if path.is_empty():
 		return PackedByteArray()
 
-	# 1. If res:// path, try loading through Godot ResourceLoader as FontFile first
+	# try loading bundled font through godot resource loader first
 	if path.begins_with("res://"):
 		if ResourceLoader.exists(path):
 			var res = ResourceLoader.load(path)
@@ -117,11 +119,11 @@ func _read_font_bytes(path: String) -> PackedByteArray:
 				if not data.is_empty():
 					return data
 
-	# 2. Try direct read via FileAccess
+	# try reading font bytes directly from disk
 	if FileAccess.file_exists(path):
 		var bytes := FileAccess.get_file_as_bytes(path)
 		if not bytes.is_empty():
-			# If file starts with Godot's binary resource signature RSCC, decompress via ResourceLoader
+			# decompress godot binary resource files via resource loader
 			if bytes.size() >= 4 and bytes[0] == 0x52 and bytes[1] == 0x53 and bytes[2] == 0x43 and bytes[3] == 0x43:
 				if ResourceLoader.exists(path):
 					var res = ResourceLoader.load(path)
@@ -134,7 +136,7 @@ func _read_font_bytes(path: String) -> PackedByteArray:
 							return data
 			return bytes
 
-	# 3. Bundled resource fallback on exported standalone releases (check directory of executable)
+	# check next to executable for bundled fonts in exported releases
 	if path.begins_with("res://"):
 		var rel_sub := path.trim_prefix("res://")
 		var exe_dir := OS.get_executable_path().get_base_dir()
@@ -146,6 +148,21 @@ func _read_font_bytes(path: String) -> PackedByteArray:
 			return FileAccess.get_file_as_bytes(base_candidate)
 
 	return PackedByteArray()
+
+func _font_exists_or_resolvable(path: String) -> bool:
+	if path.is_empty():
+		return false
+	if FileAccess.file_exists(path):
+		return true
+	if path.begins_with("res://"):
+		if ResourceLoader.exists(path):
+			return true
+		var exe_dir := OS.get_executable_path().get_base_dir()
+		if FileAccess.file_exists(exe_dir.path_join(path.trim_prefix("res://"))):
+			return true
+		if FileAccess.file_exists(exe_dir.path_join(path.get_file())):
+			return true
+	return false
 
 func load_primary_font(path: String) -> bool:
 	if not generator:
@@ -228,6 +245,8 @@ func _on_generation_completed(image: Image, metadata: Dictionary) -> void:
 	last_generation_duration_ms = Time.get_ticks_msec() - generation_start_time
 	current_image = image
 	current_texture = ImageTexture.create_from_image(image)
+	_kerning_job_token += 1
+	var my_token: int = _kerning_job_token
 
 	# make sure kerning pairs exist and use valid unicode values
 	var kerning_arr: Array = metadata.get("kerning", [])
@@ -240,10 +259,18 @@ func _on_generation_completed(image: Image, metadata: Dictionary) -> void:
 		if u1 < 32:
 			needs_extraction = true
 
+	var pending_kerning_state: Dictionary = {}
 	if needs_extraction and not primary_font_path.is_empty():
-		var extracted: Array[Dictionary] = KerningExtractor.extract_kerning(primary_font_path, selected_codepoints)
-		if not extracted.is_empty():
-			metadata["kerning"] = extracted
+		pending_kerning_state = KerningExtractor.prepare_kerning_state(primary_font_path, selected_codepoints)
+		if pending_kerning_state.get("done", true):
+			var extracted: Array = pending_kerning_state.get("kerning", [])
+			if not extracted.is_empty():
+				metadata["kerning"] = extracted
+		elif pending_kerning_state.get("kernable_cps", []).size() <= 160:
+			KerningExtractor.step_kerning_state(pending_kerning_state, 0)
+			var extracted_small: Array = pending_kerning_state.get("kerning", [])
+			if not extracted_small.is_empty():
+				metadata["kerning"] = extracted_small
 
 	current_metadata = metadata
 
@@ -262,15 +289,45 @@ func _on_generation_completed(image: Image, metadata: Dictionary) -> void:
 		kerning_count
 	])
 
+	if not pending_kerning_state.is_empty() and not pending_kerning_state.get("done", true):
+		_run_incremental_kerning(pending_kerning_state, my_token)
+
+func _run_incremental_kerning(k_state: Dictionary, token: int) -> void:
+	while token == _kerning_job_token and not k_state.get("done", true):
+		if not is_inside_tree():
+			KerningExtractor.cleanup_kerning_state(k_state)
+			return
+		await get_tree().process_frame
+		if token != _kerning_job_token:
+			KerningExtractor.cleanup_kerning_state(k_state)
+			return
+		KerningExtractor.step_kerning_state(k_state, 6000)
+
+	if token != _kerning_job_token:
+		KerningExtractor.cleanup_kerning_state(k_state)
+		return
+
+	var extracted: Array = k_state.get("kerning", [])
+	if not extracted.is_empty():
+		current_metadata["kerning"] = extracted
+		kerning_updated.emit(extracted)
+		status_message_updated.emit("Extracted %d GPOS kerning pairs" % extracted.size())
+
 func restore_atlas_cache(image: Image, metadata: Dictionary) -> void:
+	_kerning_job_token += 1
+	last_generation_duration_ms = 0
 	current_image = image
 	current_texture = ImageTexture.create_from_image(image)
 	current_metadata = metadata
 
 	var atlas_dict: Dictionary = metadata.get("atlas", {})
 	var dr: float = atlas_dict.get("distanceRange", 4.0)
+	var type_map := {"sdf": 0, "psdf": 1, "msdf": 2, "mtsdf": 3}
+	var type_str: String = str(atlas_dict.get("type", "msdf")).to_lower()
+	var ft: int = type_map.get(type_str, atlas_config.get("field_type", 2))
+	atlas_config["field_type"] = ft
 	shader_params["px_range"] = dr
-	shader_params["field_type"] = atlas_config.get("field_type", 2)
+	shader_params["field_type"] = ft
 
 	var kerning_count: int = metadata.get("kerning", []).size()
 	generation_completed.emit(image, metadata)
@@ -301,6 +358,7 @@ func update_shader_param(param_name: String, value: Variant) -> void:
 	shader_params_changed.emit()
 
 func reset_project() -> void:
+	_kerning_job_token += 1
 	current_project_path = ""
 	set_preset_ascii()
 	atlas_config = {
@@ -330,7 +388,7 @@ func reset_project() -> void:
 	}
 	clear_fallbacks()
 	var default_font := "res://assets/fonts/DejaVuSans.ttf"
-	if FileAccess.file_exists(default_font):
+	if _font_exists_or_resolvable(default_font):
 		load_primary_font(default_font)
 	else:
 		primary_font_path = ""
@@ -339,16 +397,20 @@ func reset_project() -> void:
 	status_message_updated.emit("New project initialized.")
 
 func apply_project_dict(dict: Dictionary, file_path: String) -> void:
+	_kerning_job_token += 1
 	current_project_path = file_path
 
 	clear_fallbacks()
 	var font_to_load: String = dict.get("resolved_primary_font", "")
-	if not font_to_load.is_empty() and FileAccess.file_exists(font_to_load):
-		load_primary_font(font_to_load)
+	if not font_to_load.is_empty() and _font_exists_or_resolvable(font_to_load):
+		if not load_primary_font(font_to_load):
+			primary_font_path = ""
+	else:
+		primary_font_path = ""
 
 	var fb_to_load: Array = dict.get("resolved_fallback_fonts", [])
 	for fb in fb_to_load:
-		if FileAccess.file_exists(fb):
+		if _font_exists_or_resolvable(fb):
 			add_fallback_font(fb)
 
 	var charset_dict: Dictionary = dict.get("charset", {})

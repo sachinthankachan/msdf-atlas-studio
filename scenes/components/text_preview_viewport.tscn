@@ -15,6 +15,17 @@ corner_radius_top_right = 8
 corner_radius_bottom_right = 8
 corner_radius_bottom_left = 8
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_inactive"]
+content_margin_left = 5.0
+content_margin_top = 5.0
+content_margin_right = 5.0
+content_margin_bottom = 5.0
+bg_color = Color(0.06, 0.08, 0.1, 1)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+
 [node name="TextPreviewViewport" type="Control" unique_id=1600478462]
 custom_minimum_size = Vector2(640, 360)
 clip_contents = true
@@ -84,7 +95,11 @@ layout_mode = 2
 custom_minimum_size = Vector2(50, 0)
 layout_mode = 2
 tooltip_text = "Toggle typographic kerning pairs in preview text"
-theme_override_styles/normal = SubResource("StyleBoxFlat_jaamw")
+theme_override_colors/font_pressed_color = Color(1, 1, 1, 1)
+theme_override_colors/font_hover_pressed_color = Color(1, 1, 1, 1)
+theme_override_styles/normal = SubResource("StyleBoxFlat_inactive")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_jaamw")
+theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_jaamw")
 toggle_mode = true
 button_pressed = true
 text = "Kern"

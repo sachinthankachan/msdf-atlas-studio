@@ -130,6 +130,7 @@ jobs:
         run: |
           ./godot --headless --editor --quit --path .
           ./godot --headless --quit --path .
+          ./godot --headless --script res://scripts/ci/smoke_test.gd --path .
 
       - name: Upload compiled binaries
         uses: actions/upload-artifact@v4
@@ -159,9 +160,6 @@ jobs:
         run: |
           mkdir -p bin
           find downloaded-artifacts -type f \( -name "*.so" -o -name "*.dll" -o -name "*.dylib" \) -exec cp {} bin/ \;
-          cp bin/libmsdf_backend.linux.template_release.x86_64.so bin/libmsdf_backend.linux.template_debug.x86_64.so 2>/dev/null || true
-          cp bin/libmsdf_backend.windows.template_release.x86_64.dll bin/libmsdf_backend.windows.template_debug.x86_64.dll 2>/dev/null || true
-          cp bin/libmsdf_backend.macos.template_release.universal.dylib bin/libmsdf_backend.macos.template_debug.universal.dylib 2>/dev/null || true
           ls -la bin/
 
       - name: Setup Godot and Export Templates
@@ -188,7 +186,7 @@ jobs:
 
           ./godot --headless --export-release "Linux" build/linux/msdf-atlas-studio.x86_64
           mkdir -p build/linux/bin
-          cp -r bin/* build/linux/bin/
+          cp bin/msdf_atlas_studio.gdextension bin/libmsdf_backend.linux.template_release.x86_64.so build/linux/bin/
           mkdir -p build/linux/assets
           cp -r assets/fonts build/linux/assets/
           cp icon.svg LICENSE README.md CONTRIBUTORS.md build/linux/
@@ -196,7 +194,7 @@ jobs:
 
           ./godot --headless --export-release "Windows" build/windows/msdf-atlas-studio.exe
           mkdir -p build/windows/bin
-          cp -r bin/* build/windows/bin/
+          cp bin/msdf_atlas_studio.gdextension bin/libmsdf_backend.windows.template_release.x86_64.dll build/windows/bin/
           mkdir -p build/windows/assets
           cp -r assets/fonts build/windows/assets/
           cp icon.svg LICENSE README.md CONTRIBUTORS.md build/windows/
@@ -205,10 +203,9 @@ jobs:
           ./godot --headless --export-release "macOS" build/macos/msdf-atlas-studio.zip
           unzip -q build/macos/msdf-atlas-studio.zip -d build/macos/extracted
           mkdir -p "build/macos/extracted/msdf-atlas-studio.app/Contents/MacOS/bin"
-          cp bin/msdf_atlas_studio.gdextension "build/macos/extracted/msdf-atlas-studio.app/Contents/MacOS/bin/"
-          cp bin/libmsdf_backend.macos.template_release.universal.dylib "build/macos/extracted/msdf-atlas-studio.app/Contents/MacOS/bin/"
-          mkdir -p "build/macos/extracted/assets"
-          cp -r assets/fonts "build/macos/extracted/assets/"
+          cp bin/msdf_atlas_studio.gdextension bin/libmsdf_backend.macos.template_release.universal.dylib "build/macos/extracted/msdf-atlas-studio.app/Contents/MacOS/bin/"
+          mkdir -p "build/macos/extracted/msdf-atlas-studio.app/Contents/MacOS/assets"
+          cp -r assets/fonts "build/macos/extracted/msdf-atlas-studio.app/Contents/MacOS/assets/"
           cp icon.svg LICENSE README.md CONTRIBUTORS.md build/macos/extracted/
           (cd build/macos/extracted && zip -r "../../../msdf-atlas-studio-${TAG_OR_REF}-macos-universal.zip" .)
 

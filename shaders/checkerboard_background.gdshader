@@ -1,6 +1,6 @@
 shader_type canvas_item;
 
-uniform int bg_mode = 0; // 0: Dark, 1: Light, 2: Checkerboard
+uniform int bg_mode = 0; // dark light or checkerboard background mode
 uniform vec4 color_dark : source_color = vec4(0.07, 0.07, 0.08, 1.0);
 uniform vec4 color_light : source_color = vec4(0.96, 0.96, 0.96, 1.0);
 uniform vec4 checker_color1 : source_color = vec4(0.12, 0.12, 0.14, 1.0);

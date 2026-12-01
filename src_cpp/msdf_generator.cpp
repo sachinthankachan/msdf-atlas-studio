@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <unordered_set>
 
 namespace godot {
 
@@ -50,9 +52,9 @@ void MSDFGenerator::_bind_methods() {
     ClassDB::bind_method(D_METHOD("cancel"), &MSDFGenerator::cancel);
     ClassDB::bind_method(D_METHOD("is_running"), &MSDFGenerator::is_running);
 
-    ClassDB::bind_method(D_METHOD("_emit_progress", "progress"), &MSDFGenerator::_emit_progress);
-    ClassDB::bind_method(D_METHOD("_emit_completed", "texture_image", "layout_metadata"), &MSDFGenerator::_emit_completed);
-    ClassDB::bind_method(D_METHOD("_emit_failed", "error_message"), &MSDFGenerator::_emit_failed);
+    ClassDB::bind_method(D_METHOD("_emit_progress", "progress", "job_id"), &MSDFGenerator::_emit_progress);
+    ClassDB::bind_method(D_METHOD("_emit_completed", "texture_image", "layout_metadata", "job_id"), &MSDFGenerator::_emit_completed);
+    ClassDB::bind_method(D_METHOD("_emit_failed", "error_message", "job_id"), &MSDFGenerator::_emit_failed);
 
     ADD_SIGNAL(MethodInfo("generation_progress", PropertyInfo(Variant::FLOAT, "progress_ratio")));
     ADD_SIGNAL(MethodInfo("generation_completed", PropertyInfo(Variant::OBJECT, "texture_image", PROPERTY_HINT_RESOURCE_TYPE, "Image"), PropertyInfo(Variant::DICTIONARY, "layout_metadata")));
@@ -297,31 +299,33 @@ void MSDFGenerator::set_unicode_ranges(const PackedInt32Array &p_codepoints) {
 void MSDFGenerator::configure_atlas(const Dictionary &p_config) {
     std::lock_guard<std::mutex> lock(data_mutex);
     if (p_config.has("field_type")) {
-        config.field_type = (FieldType)(int)p_config["field_type"];
+        int ft = std::clamp((int)p_config["field_type"], (int)FIELD_SDF, (int)FIELD_MTSDF);
+        config.field_type = (FieldType)ft;
     }
     if (p_config.has("texture_width")) {
-        config.texture_width = (int)p_config["texture_width"];
+        config.texture_width = std::clamp((int)p_config["texture_width"], 16, 16384);
     }
     if (p_config.has("texture_height")) {
-        config.texture_height = (int)p_config["texture_height"];
+        config.texture_height = std::clamp((int)p_config["texture_height"], 16, 16384);
     }
     if (p_config.has("auto_size")) {
         config.auto_size = (bool)p_config["auto_size"];
     }
     if (p_config.has("pixel_range")) {
-        config.pixel_range = (double)p_config["pixel_range"];
+        config.pixel_range = std::clamp((double)p_config["pixel_range"], 0.5, 128.0);
     }
     if (p_config.has("glyph_padding")) {
-        config.glyph_padding = (int)p_config["glyph_padding"];
+        config.glyph_padding = std::clamp((int)p_config["glyph_padding"], 0, 64);
     }
     if (p_config.has("edge_coloring_angle")) {
-        config.edge_coloring_angle = (double)p_config["edge_coloring_angle"];
+        config.edge_coloring_angle = std::clamp((double)p_config["edge_coloring_angle"], 0.01, 6.2831853);
     }
     if (p_config.has("miter_limit")) {
-        config.miter_limit = (double)p_config["miter_limit"];
+        config.miter_limit = std::clamp((double)p_config["miter_limit"], 0.0, 64.0);
     }
     if (p_config.has("packing_method")) {
-        config.packing_method = (PackingMethod)(int)p_config["packing_method"];
+        int pm = std::clamp((int)p_config["packing_method"], (int)PACKING_MAXRECTS, (int)PACKING_SHELF);
+        config.packing_method = (PackingMethod)pm;
     }
     if (p_config.has("em_size")) {
         config.em_size = (double)p_config["em_size"];
@@ -329,7 +333,7 @@ void MSDFGenerator::configure_atlas(const Dictionary &p_config) {
 }
 
 void MSDFGenerator::generate_async() {
-    if (running.load()) {
+    if (running.load() && !cancel_requested.load()) {
         return;
     }
 
@@ -337,11 +341,12 @@ void MSDFGenerator::generate_async() {
         worker_thread.join();
     }
 
+    int64_t job_id = ++current_job_id;
     running.store(true);
     cancel_requested.store(false);
     progress.store(0.0f);
 
-    worker_thread = std::thread(&MSDFGenerator::_worker_thread_func, this);
+    worker_thread = std::thread(&MSDFGenerator::_worker_thread_func, this, job_id);
 }
 
 float MSDFGenerator::get_progress() const {
@@ -356,98 +361,199 @@ bool MSDFGenerator::is_running() const {
     return running.load();
 }
 
-void MSDFGenerator::_emit_progress(float p_progress) {
+void MSDFGenerator::_emit_progress(float p_progress, int64_t p_job_id) {
+    if (p_job_id != current_job_id.load() || cancel_requested.load()) {
+        return;
+    }
     emit_signal("generation_progress", p_progress);
 }
 
-void MSDFGenerator::_emit_completed(const Ref<Image> &p_image, const Dictionary &p_metadata) {
+void MSDFGenerator::_emit_completed(const Ref<Image> &p_image, const Dictionary &p_metadata, int64_t p_job_id) {
+    if (p_job_id != current_job_id.load() || cancel_requested.load()) {
+        return;
+    }
     emit_signal("generation_completed", p_image, p_metadata);
 }
 
-void MSDFGenerator::_emit_failed(const String &p_error) {
+void MSDFGenerator::_emit_failed(const String &p_error, int64_t p_job_id) {
+    if (p_job_id != current_job_id.load() || cancel_requested.load()) {
+        return;
+    }
     emit_signal("generation_failed", p_error);
 }
 
-void MSDFGenerator::_worker_thread_func() {
+template <typename PackerT>
+static int run_packer(
+    PackerT &packer,
+    std::vector<msdf_atlas::GlyphGeometry> &glyphs,
+    const MSDFGenerator::Config &cfg,
+    int &atlas_w,
+    int &atlas_h,
+    double &final_scale,
+    msdfgen::Range &px_range
+) {
+    if (!cfg.auto_size && atlas_w > 0 && atlas_h > 0) {
+        packer.setDimensions(atlas_w, atlas_h);
+    } else {
+        packer.setDimensionsConstraint(msdf_atlas::DimensionsConstraint::POWER_OF_TWO_SQUARE);
+    }
+    packer.setSpacing(std::max(0, cfg.glyph_padding));
+    if (cfg.em_size > 0) {
+        packer.setScale(cfg.em_size);
+    } else {
+        packer.setMinimumScale(12.0);
+    }
+    packer.setPixelRange(px_range);
+    packer.setMiterLimit(cfg.miter_limit);
+    packer.setOuterPixelPadding(0);
+
+    int remaining = packer.pack(glyphs.data(), (int)glyphs.size());
+    if (remaining == 0) {
+        packer.getDimensions(atlas_w, atlas_h);
+        final_scale = packer.getScale();
+        px_range = packer.getPixelRange();
+    }
+    return remaining;
+}
+
+template <int Channels>
+static void blit_glyph_bitmap(
+    uint8_t *buf_ptr,
+    int atlas_w,
+    int atlas_h,
+    int l,
+    int b,
+    int w,
+    int h,
+    const msdfgen::Bitmap<float, Channels> &glyph_bmp
+) {
+    for (int y = 0; y < h; ++y) {
+        int dest_y = atlas_h - 1 - (b + y);
+        if (dest_y < 0 || dest_y >= atlas_h) {
+            continue;
+        }
+        for (int x = 0; x < w; ++x) {
+            int dest_x = l + x;
+            if (dest_x < 0 || dest_x >= atlas_w) {
+                continue;
+            }
+            int64_t idx = ((int64_t)dest_y * atlas_w + dest_x) * Channels;
+            const float *px = glyph_bmp(x, y);
+            for (int c = 0; c < Channels; ++c) {
+                buf_ptr[idx + c] = msdfgen::pixelFloatToByte(px[c]);
+            }
+        }
+    }
+}
+
+void MSDFGenerator::_worker_thread_func(int64_t p_job_id) {
     std::vector<uint8_t> primary_bytes;
     std::vector<std::vector<uint8_t>> fallback_bytes_list;
-    std::vector<int32_t> codepoints;
+    std::vector<int32_t> raw_codepoints;
     Config cfg;
 
     {
         std::lock_guard<std::mutex> lock(data_mutex);
         primary_bytes = primary_font_data;
         fallback_bytes_list = fallback_font_data;
-        codepoints = unicode_codepoints;
+        raw_codepoints = unicode_codepoints;
         cfg = config;
     }
 
     if (primary_bytes.empty()) {
         running.store(false);
-        call_deferred("_emit_failed", "No primary font loaded.");
+        call_deferred("_emit_failed", "No primary font loaded.", p_job_id);
         return;
     }
 
-    if (codepoints.empty()) {
+    std::vector<int32_t> codepoints;
+    if (raw_codepoints.empty()) {
         for (int32_t cp = 32; cp <= 126; ++cp) {
             codepoints.push_back(cp);
+        }
+    } else {
+        std::unordered_set<int32_t> seen;
+        codepoints.reserve(raw_codepoints.size());
+        for (int32_t cp : raw_codepoints) {
+            if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                continue;
+            }
+            if (seen.insert(cp).second) {
+                codepoints.push_back(cp);
+            }
         }
     }
 
     msdfgen::FreetypeHandle *ft = msdfgen::initializeFreetype();
     if (!ft) {
         running.store(false);
-        call_deferred("_emit_failed", "Failed to initialize FreeType.");
+        call_deferred("_emit_failed", "Failed to initialize FreeType.", p_job_id);
         return;
     }
 
-    msdfgen::FontHandle *primary_font = msdfgen::loadFontData(ft, primary_bytes.data(), (int)primary_bytes.size());
-    if (!primary_font) {
-        msdfgen::deinitializeFreetype(ft);
-        running.store(false);
-        call_deferred("_emit_failed", "Failed to parse primary font file.");
-        return;
-    }
-
+    msdfgen::FontHandle *primary_font = nullptr;
     std::vector<msdfgen::FontHandle *> fallback_fonts;
+    struct WorkerCleanup {
+        std::atomic<bool> &running;
+        msdfgen::FreetypeHandle *&ft;
+        msdfgen::FontHandle *&primary_font;
+        std::vector<msdfgen::FontHandle *> &fallback_fonts;
+        ~WorkerCleanup() {
+            for (auto *fb : fallback_fonts) {
+                msdfgen::destroyFont(fb);
+            }
+            if (primary_font) {
+                msdfgen::destroyFont(primary_font);
+            }
+            if (ft) {
+                msdfgen::deinitializeFreetype(ft);
+            }
+            running.store(false);
+        }
+    } cleanup{running, ft, primary_font, fallback_fonts};
+
+    primary_font = msdfgen::loadFontData(ft, primary_bytes.data(), (int)primary_bytes.size());
+    if (!primary_font) {
+        call_deferred("_emit_failed", "Failed to parse primary font file.", p_job_id);
+        return;
+    }
+
+    double font_scale = cfg.em_size > 0 ? cfg.em_size : 1.0;
+
+    std::vector<double> fallback_scales;
     for (const auto &fb_bytes : fallback_bytes_list) {
         msdfgen::FontHandle *fb = msdfgen::loadFontData(ft, fb_bytes.data(), (int)fb_bytes.size());
         if (fb) {
-            fallback_fonts.push_back(fb);
+            msdf_atlas::FontGeometry fb_fg;
+            if (fb_fg.loadMetrics(fb, font_scale)) {
+                fallback_fonts.push_back(fb);
+                fallback_scales.push_back(fb_fg.getGeometryScale());
+            } else {
+                msdfgen::destroyFont(fb);
+            }
         }
     }
 
-    std::vector<msdf_atlas::GlyphGeometry> glyphs;
-    msdf_atlas::FontGeometry primary_fg(&glyphs);
-    double font_scale = cfg.em_size > 0 ? cfg.em_size : 1.0;
+    std::vector<msdf_atlas::GlyphGeometry> primary_glyphs;
+    msdf_atlas::FontGeometry primary_fg(&primary_glyphs);
     if (!primary_fg.loadMetrics(primary_font, font_scale)) {
-        for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-        msdfgen::destroyFont(primary_font);
-        msdfgen::deinitializeFreetype(ft);
-        running.store(false);
-        call_deferred("_emit_failed", "Failed to read font metrics.");
+        call_deferred("_emit_failed", "Failed to read font metrics.", p_job_id);
         return;
     }
 
+    std::vector<msdf_atlas::GlyphGeometry> fallback_glyphs;
     for (int32_t cp : codepoints) {
         if (cancel_requested.load()) {
-            for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-            msdfgen::destroyFont(primary_font);
-            msdfgen::deinitializeFreetype(ft);
-            running.store(false);
             return;
         }
 
         msdf_atlas::GlyphGeometry glyph;
-        bool loaded = false;
         if (glyph.load(primary_font, primary_fg.getGeometryScale(), (msdfgen::unicode_t)cp, false)) {
             primary_fg.addGlyph((msdf_atlas::GlyphGeometry &&)glyph);
-            loaded = true;
         } else {
-            for (auto *fb : fallback_fonts) {
-                if (glyph.load(fb, primary_fg.getGeometryScale(), (msdfgen::unicode_t)cp, false)) {
-                    primary_fg.addGlyph((msdf_atlas::GlyphGeometry &&)glyph);
-                    loaded = true;
+            for (size_t fb_idx = 0; fb_idx < fallback_fonts.size(); ++fb_idx) {
+                if (glyph.load(fallback_fonts[fb_idx], fallback_scales[fb_idx], (msdfgen::unicode_t)cp, false)) {
+                    fallback_glyphs.push_back((msdf_atlas::GlyphGeometry &&)glyph);
                     break;
                 }
             }
@@ -456,12 +562,13 @@ void MSDFGenerator::_worker_thread_func() {
 
     primary_fg.loadKerning(primary_font);
 
+    std::vector<msdf_atlas::GlyphGeometry> glyphs;
+    glyphs.reserve(primary_glyphs.size() + fallback_glyphs.size());
+    glyphs.insert(glyphs.end(), std::make_move_iterator(primary_glyphs.begin()), std::make_move_iterator(primary_glyphs.end()));
+    glyphs.insert(glyphs.end(), std::make_move_iterator(fallback_glyphs.begin()), std::make_move_iterator(fallback_glyphs.end()));
+
     if (glyphs.empty()) {
-        for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-        msdfgen::destroyFont(primary_font);
-        msdfgen::deinitializeFreetype(ft);
-        running.store(false);
-        call_deferred("_emit_failed", "No glyphs could be loaded from fonts.");
+        call_deferred("_emit_failed", "No glyphs could be loaded from fonts.", p_job_id);
         return;
     }
 
@@ -469,95 +576,29 @@ void MSDFGenerator::_worker_thread_func() {
     int atlas_h = cfg.texture_height;
     double final_scale = cfg.em_size > 0 ? cfg.em_size : 0.0;
     msdfgen::Range px_range(cfg.pixel_range);
-    int spacing = (cfg.field_type == FIELD_MSDF || cfg.field_type == FIELD_MTSDF) ? 0 : -1;
-    if (cfg.glyph_padding > 0) {
-        spacing += cfg.glyph_padding;
-    }
 
+    int remaining = 0;
     if (cfg.packing_method == PACKING_MAXRECTS) {
         msdf_atlas::TightAtlasPacker packer;
-        if (!cfg.auto_size && atlas_w > 0 && atlas_h > 0) {
-            packer.setDimensions(atlas_w, atlas_h);
-        } else {
-            packer.setDimensionsConstraint(msdf_atlas::DimensionsConstraint::POWER_OF_TWO_SQUARE);
-        }
-        packer.setSpacing(spacing);
-        if (cfg.em_size > 0) {
-            packer.setScale(cfg.em_size);
-        } else {
-            packer.setMinimumScale(12.0);
-        }
-        packer.setPixelRange(px_range);
-        packer.setMiterLimit(cfg.miter_limit);
-        packer.setOuterPixelPadding(cfg.glyph_padding);
-
-        int remaining = packer.pack(glyphs.data(), (int)glyphs.size());
-        if (remaining > 0) {
-            int fitted = (int)glyphs.size() - remaining;
-            for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-            msdfgen::destroyFont(primary_font);
-            msdfgen::deinitializeFreetype(ft);
-            running.store(false);
-            call_deferred("_emit_failed", String("Atlas full: ") + String::num_int64(fitted) + " glyphs fit, " + String::num_int64(remaining) + " omitted. Increase resolution or enable Auto-Size.");
-            return;
-        } else if (remaining < 0) {
-            for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-            msdfgen::destroyFont(primary_font);
-            msdfgen::deinitializeFreetype(ft);
-            running.store(false);
-            call_deferred("_emit_failed", "Failed to pack glyphs into atlas.");
-            return;
-        }
-        packer.getDimensions(atlas_w, atlas_h);
-        final_scale = packer.getScale();
-        px_range = packer.getPixelRange();
+        remaining = run_packer(packer, glyphs, cfg, atlas_w, atlas_h, final_scale, px_range);
     } else {
         msdf_atlas::GridAtlasPacker packer;
-        if (!cfg.auto_size && atlas_w > 0 && atlas_h > 0) {
-            packer.setDimensions(atlas_w, atlas_h);
-        } else {
-            packer.setDimensionsConstraint(msdf_atlas::DimensionsConstraint::POWER_OF_TWO_SQUARE);
-        }
-        packer.setSpacing(spacing);
-        if (cfg.em_size > 0) {
-            packer.setScale(cfg.em_size);
-        } else {
-            packer.setMinimumScale(12.0);
-        }
-        packer.setPixelRange(px_range);
-        packer.setMiterLimit(cfg.miter_limit);
-        packer.setOuterPixelPadding(cfg.glyph_padding);
+        remaining = run_packer(packer, glyphs, cfg, atlas_w, atlas_h, final_scale, px_range);
+    }
 
-        int remaining = packer.pack(glyphs.data(), (int)glyphs.size());
-        if (remaining > 0) {
-            int fitted = (int)glyphs.size() - remaining;
-            for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-            msdfgen::destroyFont(primary_font);
-            msdfgen::deinitializeFreetype(ft);
-            running.store(false);
-            call_deferred("_emit_failed", String("Atlas full: ") + String::num_int64(fitted) + " glyphs fit, " + String::num_int64(remaining) + " omitted. Increase resolution or enable Auto-Size.");
-            return;
-        } else if (remaining < 0) {
-            for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-            msdfgen::destroyFont(primary_font);
-            msdfgen::deinitializeFreetype(ft);
-            running.store(false);
-            call_deferred("_emit_failed", "Failed to pack glyphs into grid atlas.");
-            return;
-        }
-        packer.getDimensions(atlas_w, atlas_h);
-        final_scale = packer.getScale();
-        px_range = packer.getPixelRange();
+    if (remaining > 0) {
+        int fitted = (int)glyphs.size() - remaining;
+        call_deferred("_emit_failed", String("Atlas full: ") + String::num_int64(fitted) + " glyphs fit, " + String::num_int64(remaining) + " omitted. Increase resolution or enable Auto-Size.", p_job_id);
+        return;
+    } else if (remaining < 0) {
+        call_deferred("_emit_failed", "Failed to pack glyphs into atlas.", p_job_id);
+        return;
     }
 
     if (cfg.field_type == FIELD_MSDF || cfg.field_type == FIELD_MTSDF) {
         unsigned long long seed = 0x12345678ULL;
         for (size_t i = 0; i < glyphs.size(); ++i) {
             if (cancel_requested.load()) {
-                for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-                msdfgen::destroyFont(primary_font);
-                msdfgen::deinitializeFreetype(ft);
-                running.store(false);
                 return;
             }
             seed = seed * 6364136223846793005ULL + 1ULL;
@@ -581,7 +622,8 @@ void MSDFGenerator::_worker_thread_func() {
     PackedByteArray atlas_buffer;
     int64_t total_bytes = (int64_t)atlas_w * atlas_h * channels;
     atlas_buffer.resize(total_bytes);
-    memset(atlas_buffer.ptrw(), 0, total_bytes);
+    uint8_t *buf_ptr = atlas_buffer.ptrw();
+    memset(buf_ptr, 0, total_bytes);
 
     msdf_atlas::GeneratorAttributes attribs;
     attribs.config.overlapSupport = true;
@@ -592,10 +634,6 @@ void MSDFGenerator::_worker_thread_func() {
     size_t total_glyphs = glyphs.size();
     for (size_t i = 0; i < total_glyphs; ++i) {
         if (cancel_requested.load()) {
-            for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-            msdfgen::destroyFont(primary_font);
-            msdfgen::deinitializeFreetype(ft);
-            running.store(false);
             return;
         }
 
@@ -611,49 +649,15 @@ void MSDFGenerator::_worker_thread_func() {
                     } else {
                         msdf_atlas::psdfGenerator(glyphBmp, g, attribs);
                     }
-                    for (int y = 0; y < h; ++y) {
-                        for (int x = 0; x < w; ++x) {
-                            int dest_x = l + x;
-                            int dest_y = atlas_h - 1 - (b + y);
-                            if (dest_x >= 0 && dest_x < atlas_w && dest_y >= 0 && dest_y < atlas_h) {
-                                int64_t idx = (dest_y * atlas_w + dest_x);
-                                atlas_buffer.set(idx, msdfgen::pixelFloatToByte(*glyphBmp(x, y)));
-                            }
-                        }
-                    }
+                    blit_glyph_bitmap(buf_ptr, atlas_w, atlas_h, l, b, w, h, glyphBmp);
                 } else if (channels == 3) {
                     msdfgen::Bitmap<float, 3> glyphBmp(w, h);
                     msdf_atlas::msdfGenerator(glyphBmp, g, attribs);
-                    for (int y = 0; y < h; ++y) {
-                        for (int x = 0; x < w; ++x) {
-                            int dest_x = l + x;
-                            int dest_y = atlas_h - 1 - (b + y);
-                            if (dest_x >= 0 && dest_x < atlas_w && dest_y >= 0 && dest_y < atlas_h) {
-                                int64_t idx = (dest_y * atlas_w + dest_x) * 3;
-                                const float *px = glyphBmp(x, y);
-                                atlas_buffer.set(idx + 0, msdfgen::pixelFloatToByte(px[0]));
-                                atlas_buffer.set(idx + 1, msdfgen::pixelFloatToByte(px[1]));
-                                atlas_buffer.set(idx + 2, msdfgen::pixelFloatToByte(px[2]));
-                            }
-                        }
-                    }
+                    blit_glyph_bitmap(buf_ptr, atlas_w, atlas_h, l, b, w, h, glyphBmp);
                 } else if (channels == 4) {
                     msdfgen::Bitmap<float, 4> glyphBmp(w, h);
                     msdf_atlas::mtsdfGenerator(glyphBmp, g, attribs);
-                    for (int y = 0; y < h; ++y) {
-                        for (int x = 0; x < w; ++x) {
-                            int dest_x = l + x;
-                            int dest_y = atlas_h - 1 - (b + y);
-                            if (dest_x >= 0 && dest_x < atlas_w && dest_y >= 0 && dest_y < atlas_h) {
-                                int64_t idx = (dest_y * atlas_w + dest_x) * 4;
-                                const float *px = glyphBmp(x, y);
-                                atlas_buffer.set(idx + 0, msdfgen::pixelFloatToByte(px[0]));
-                                atlas_buffer.set(idx + 1, msdfgen::pixelFloatToByte(px[1]));
-                                atlas_buffer.set(idx + 2, msdfgen::pixelFloatToByte(px[2]));
-                                atlas_buffer.set(idx + 3, msdfgen::pixelFloatToByte(px[3]));
-                            }
-                        }
-                    }
+                    blit_glyph_bitmap(buf_ptr, atlas_w, atlas_h, l, b, w, h, glyphBmp);
                 }
             }
         }
@@ -661,7 +665,7 @@ void MSDFGenerator::_worker_thread_func() {
         float p = (float)(i + 1) / (float)total_glyphs;
         progress.store(p);
         if ((i % 5 == 0) || (i + 1 == total_glyphs)) {
-            call_deferred("_emit_progress", p);
+            call_deferred("_emit_progress", p, p_job_id);
         }
     }
 
@@ -729,15 +733,10 @@ void MSDFGenerator::_worker_thread_func() {
     }
     metadata["kerning"] = kerning_arr;
 
-    for (auto *fb : fallback_fonts) msdfgen::destroyFont(fb);
-    msdfgen::destroyFont(primary_font);
-    msdfgen::deinitializeFreetype(ft);
-
     progress.store(1.0f);
     running.store(false);
-
-    call_deferred("_emit_progress", 1.0f);
-    call_deferred("_emit_completed", image, metadata);
+    call_deferred("_emit_progress", 1.0f, p_job_id);
+    call_deferred("_emit_completed", image, metadata, p_job_id);
 }
 
 }

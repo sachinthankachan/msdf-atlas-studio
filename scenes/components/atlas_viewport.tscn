@@ -14,6 +14,17 @@ corner_radius_top_right = 8
 corner_radius_bottom_right = 8
 corner_radius_bottom_left = 8
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_inactive"]
+content_margin_left = 5.0
+content_margin_top = 5.0
+content_margin_right = 5.0
+content_margin_bottom = 5.0
+bg_color = Color(0.06, 0.08, 0.1, 1)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+
 [node name="AtlasViewport" type="Control" unique_id=2031858475]
 custom_minimum_size = Vector2(640, 360)
 clip_contents = true
@@ -45,28 +56,44 @@ text = "Channels:"
 custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 tooltip_text = "Toggle Red color channel"
-theme_override_styles/normal = SubResource("StyleBoxFlat_t3gjn")
+theme_override_colors/font_pressed_color = Color(1, 1, 1, 1)
+theme_override_colors/font_hover_pressed_color = Color(1, 1, 1, 1)
+theme_override_styles/normal = SubResource("StyleBoxFlat_inactive")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_t3gjn")
+theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_t3gjn")
 text = "R"
 
 [node name="ChannelG" type="Button" parent="Toolbar" unique_id=1146857629]
 custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 tooltip_text = "Toggle Green color channel"
-theme_override_styles/normal = SubResource("StyleBoxFlat_t3gjn")
+theme_override_colors/font_pressed_color = Color(1, 1, 1, 1)
+theme_override_colors/font_hover_pressed_color = Color(1, 1, 1, 1)
+theme_override_styles/normal = SubResource("StyleBoxFlat_inactive")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_t3gjn")
+theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_t3gjn")
 text = "G"
 
 [node name="ChannelB" type="Button" parent="Toolbar" unique_id=823398855]
 custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 tooltip_text = "Toggle Blue color channel"
-theme_override_styles/normal = SubResource("StyleBoxFlat_t3gjn")
+theme_override_colors/font_pressed_color = Color(1, 1, 1, 1)
+theme_override_colors/font_hover_pressed_color = Color(1, 1, 1, 1)
+theme_override_styles/normal = SubResource("StyleBoxFlat_inactive")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_t3gjn")
+theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_t3gjn")
 text = "B"
 
 [node name="ChannelA" type="Button" parent="Toolbar" unique_id=2117649777]
 custom_minimum_size = Vector2(26, 26)
 layout_mode = 2
 tooltip_text = "Toggle Alpha channel"
-theme_override_styles/normal = SubResource("StyleBoxFlat_t3gjn")
+theme_override_colors/font_pressed_color = Color(1, 1, 1, 1)
+theme_override_colors/font_hover_pressed_color = Color(1, 1, 1, 1)
+theme_override_styles/normal = SubResource("StyleBoxFlat_inactive")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_t3gjn")
+theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_t3gjn")
 text = "A"
 
 [node name="VSeparator" type="VSeparator" parent="Toolbar" unique_id=668616795]

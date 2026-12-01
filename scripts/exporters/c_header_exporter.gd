@@ -64,26 +64,29 @@ static func generate_header(metadata: Dictionary, font_name: String = "msdf_font
 	out.append("} MSDFAtlas_Font;")
 	out.append("")
 
-	out.append("static const MSDFAtlas_Glyph %s_glyphs[%d] = {" % [sanitized_name, glyphs.size()])
-	for g in glyphs:
-		var u: int = g.get("unicode", 0)
-		var adv: float = g.get("advance", 0.0)
-		var pb: Dictionary = g.get("planeBounds", {})
-		var ab: Dictionary = g.get("atlasBounds", {})
+	out.append("static const MSDFAtlas_Glyph %s_glyphs[%d] = {" % [sanitized_name, max(1, glyphs.size())])
+	if glyphs.is_empty():
+		out.append("    { 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }")
+	else:
+		for g in glyphs:
+			var u: int = g.get("unicode", 0)
+			var adv: float = g.get("advance", 0.0)
+			var pb: Dictionary = g.get("planeBounds", {})
+			var ab: Dictionary = g.get("atlasBounds", {})
 
-		var pl: float = pb.get("left", 0.0)
-		var pbot: float = pb.get("bottom", 0.0)
-		var pr: float = pb.get("right", 0.0)
-		var pt: float = pb.get("top", 0.0)
+			var pl: float = pb.get("left", 0.0)
+			var pbot: float = pb.get("bottom", 0.0)
+			var pr: float = pb.get("right", 0.0)
+			var pt: float = pb.get("top", 0.0)
 
-		var uv_l: float = ab.get("left", 0.0) * inv_w
-		var uv_b: float = ab.get("bottom", 0.0) * inv_h
-		var uv_r: float = ab.get("right", 0.0) * inv_w
-		var uv_t: float = ab.get("top", 0.0) * inv_h
+			var uv_l: float = ab.get("left", 0.0) * inv_w
+			var uv_b: float = ab.get("bottom", 0.0) * inv_h
+			var uv_r: float = ab.get("right", 0.0) * inv_w
+			var uv_t: float = ab.get("top", 0.0) * inv_h
 
-		out.append("    { 0x%04X, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff }," % [
-			u, adv, pl, pbot, pr, pt, uv_l, uv_b, uv_r, uv_t
-		])
+			out.append("    { 0x%04X, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff, %.6ff }," % [
+				u, adv, pl, pbot, pr, pt, uv_l, uv_b, uv_r, uv_t
+			])
 	out.append("};")
 	out.append("")
 
@@ -124,18 +127,17 @@ static func export_shader_bundle(base_directory: String) -> Error:
 	if not dir:
 		return DirAccess.get_open_error()
 
-	var hlsl_code: String = _get_hlsl_shader()
-	var glsl_code: String = _get_glsl_shader()
-	var godot_code: String = _get_godot_shader()
-
-	var f: FileAccess = FileAccess.open(base_directory.path_join("msdf.hlsl"), FileAccess.WRITE)
-	if f: f.store_string(hlsl_code); f.close()
-
-	f = FileAccess.open(base_directory.path_join("msdf.glsl"), FileAccess.WRITE)
-	if f: f.store_string(glsl_code); f.close()
-
-	f = FileAccess.open(base_directory.path_join("msdf.gdshader"), FileAccess.WRITE)
-	if f: f.store_string(godot_code); f.close()
+	var files := {
+		"msdf.hlsl": _get_hlsl_shader(),
+		"msdf.glsl": _get_glsl_shader(),
+		"msdf.gdshader": _get_godot_shader()
+	}
+	for filename in files:
+		var f: FileAccess = FileAccess.open(base_directory.path_join(filename), FileAccess.WRITE)
+		if not f:
+			return FileAccess.get_open_error()
+		f.store_string(files[filename])
+		f.close()
 
 	return OK
 

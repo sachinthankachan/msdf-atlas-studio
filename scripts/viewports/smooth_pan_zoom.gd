@@ -26,13 +26,36 @@ func _ready() -> void:
 		center_view()
 
 func _process(delta: float) -> void:
-	var t: float = clamp(delta * smooth_speed, 0.0, 1.0)
-	current_zoom = lerp(current_zoom, target_zoom, t)
-	current_pan = current_pan.lerp(target_pan, t)
+	if not target_node:
+		return
+	var zoom_done: bool = absf(current_zoom - target_zoom) < 0.0001
+	var pan_done: bool = current_pan.distance_squared_to(target_pan) < 0.0001
+	if zoom_done and pan_done:
+		if current_zoom != target_zoom or current_pan != target_pan:
+			current_zoom = target_zoom
+			current_pan = target_pan
+			target_node.scale = Vector2(current_zoom, current_zoom)
+			target_node.position = current_pan
+		return
 
-	if target_node:
-		target_node.scale = Vector2(current_zoom, current_zoom)
-		target_node.position = current_pan
+	var t: float = clamp(delta * smooth_speed, 0.0, 1.0)
+	current_zoom = target_zoom if zoom_done else lerpf(current_zoom, target_zoom, t)
+	current_pan = target_pan if pan_done else current_pan.lerp(target_pan, t)
+
+	target_node.scale = Vector2(current_zoom, current_zoom)
+	target_node.position = current_pan
+
+func set_view(p_zoom: float, p_pan: Vector2, immediate: bool = false) -> void:
+	target_zoom = clampf(p_zoom, min_zoom, max_zoom)
+	target_pan = p_pan
+	if immediate:
+		current_zoom = target_zoom
+		current_pan = target_pan
+		if target_node:
+			target_node.scale = Vector2(current_zoom, current_zoom)
+			target_node.position = current_pan
+	zoom_changed.emit(target_zoom)
+	pan_changed.emit(target_pan)
 
 func center_view() -> void:
 	if not target_node:
@@ -123,9 +146,15 @@ func _input(event: InputEvent) -> void:
 			pan_changed.emit(target_pan)
 			get_viewport().set_input_as_handled()
 
-	elif event is InputEventKey:
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_visible_in_tree():
+		return
+	if event is InputEventKey:
 		var k: InputEventKey = event as InputEventKey
-		if k.pressed and not k.echo and is_visible_in_tree():
+		if k.pressed and not k.echo:
+			var focus_owner: Control = get_viewport().gui_get_focus_owner()
+			if focus_owner is LineEdit or focus_owner is TextEdit or focus_owner is CodeEdit:
+				return
 			var mouse_pos: Vector2 = get_global_mouse_position()
 			if get_global_rect().has_point(mouse_pos):
 				if k.keycode == KEY_F:

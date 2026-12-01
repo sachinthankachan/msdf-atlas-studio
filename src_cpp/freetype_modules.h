@@ -1,4 +1,4 @@
-/* FreeType modules configuration - no include guards because ftinit.c includes this multiple times */
+/* freetype modules configuration without include guards because ftinit includes this multiple times */
 FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )
 FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )
 FT_USE_MODULE( FT_Module_Class, psaux_module_class )

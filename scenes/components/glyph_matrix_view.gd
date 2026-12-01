@@ -175,7 +175,7 @@ func _on_generation_completed(_img: Image, metadata: Dictionary) -> void:
 		_refresh_grid()
 
 static func safe_chr(cp: int) -> String:
-	if cp < 32 or (cp >= 127 and cp <= 159) or (cp >= 0xD800 and cp <= 0xDFFF):
+	if cp < 32 or cp > 0x10FFFF or (cp >= 127 and cp <= 159) or (cp >= 0xD800 and cp <= 0xDFFF):
 		return "␣"
 	return String.chr(cp)
 
@@ -230,7 +230,7 @@ func _refresh_grid() -> void:
 	var cur_selected_cp: int = AppState.selected_glyph.get("unicode", -1) if AppState else -1
 	_selected_cp = cur_selected_cp
 
-	# 1. Filter matching codepoints
+	# filter matching codepoints
 	var matched_cps: Array[int] = []
 	for cp in AppState.selected_codepoints:
 		var char_str: String = safe_chr(cp)
@@ -243,11 +243,13 @@ func _refresh_grid() -> void:
 	var needed_count: int = matched_cps.size()
 	var existing_children: Array = grid_container.get_children()
 
-	# 2. Prune any excess button nodes beyond needed_count
+	# prune excess button nodes beyond needed count
 	for i in range(needed_count, existing_children.size()):
-		existing_children[i].queue_free()
+		var excess_node: Node = existing_children[i]
+		grid_container.remove_child(excess_node)
+		excess_node.queue_free()
 
-	# 3. Populate / reuse button nodes
+	# populate or reuse button nodes
 	for i in range(needed_count):
 		var cp: int = matched_cps[i]
 		var char_str: String = safe_chr(cp)
@@ -339,7 +341,7 @@ func _on_glyph_selected(glyph_data: Dictionary) -> void:
 	if new_cp == _selected_cp:
 		return
 
-	# Deselect previously selected button
+	# deselect previously selected button
 	if _selected_cp != -1 and _buttons_by_cp.has(_selected_cp):
 		var prev_btn: Button = _buttons_by_cp[_selected_cp]
 		if is_instance_valid(prev_btn):
@@ -348,7 +350,7 @@ func _on_glyph_selected(glyph_data: Dictionary) -> void:
 
 	_selected_cp = new_cp
 
-	# Select newly selected button
+	# select newly selected button
 	if _selected_cp != -1 and _buttons_by_cp.has(_selected_cp):
 		var cur_btn: Button = _buttons_by_cp[_selected_cp]
 		if is_instance_valid(cur_btn):

@@ -30,10 +30,7 @@ func _ready() -> void:
 	text_edit.text_changed.connect(_on_text_changed)
 	visibility_changed.connect(_on_visibility_changed)
 
-	pan_zoom.target_pan = Vector2(50, 40)
-	pan_zoom.current_pan = Vector2(50, 40)
-	pan_zoom.target_zoom = 1.0
-	pan_zoom.current_zoom = 1.0
+	pan_zoom.set_view(1.0, Vector2(50, 40), true)
 
 	text_edit.text = "The quick brown fox jumps over the lazy dog.\n0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz !@#$%^&*()_+"
 	preview_controller.set_preview_text(text_edit.text)
@@ -74,12 +71,7 @@ func _setup_toolbar() -> void:
 	btn_zoom_in.pressed.connect(func(): pan_zoom.set_zoom_level(pan_zoom.target_zoom * 1.25))
 	btn_zoom_out.pressed.connect(func(): pan_zoom.set_zoom_level(pan_zoom.target_zoom / 1.25))
 	btn_zoom_fit.pressed.connect(_fit_text_to_view)
-	btn_zoom_reset.pressed.connect(func():
-		pan_zoom.target_zoom = 1.0
-		pan_zoom.target_pan = Vector2(50, 40)
-		pan_zoom.zoom_changed.emit(1.0)
-		pan_zoom.pan_changed.emit(Vector2(50, 40))
-	)
+	btn_zoom_reset.pressed.connect(func(): pan_zoom.set_view(1.0, Vector2(50, 40)))
 
 func _fit_text_to_view() -> void:
 	var view_size: Vector2 = pan_zoom.size
@@ -92,18 +84,12 @@ func _fit_text_to_view() -> void:
 	var scale_x: float = (view_size.x - margin * 2.0) / text_size.x
 	var scale_y: float = (view_size.y - margin * 2.0) / text_size.y
 	var fit_zoom: float = clamp(min(scale_x, scale_y), pan_zoom.min_zoom, 2.0)
-	pan_zoom.target_zoom = fit_zoom
-	pan_zoom.target_pan = Vector2(margin, margin)
-	pan_zoom.zoom_changed.emit(fit_zoom)
-	pan_zoom.pan_changed.emit(pan_zoom.target_pan)
+	pan_zoom.set_view(fit_zoom, Vector2(margin, margin))
 
 func _on_visibility_changed() -> void:
 	if is_visible_in_tree():
 		if pan_zoom.current_pan == Vector2.ZERO or pan_zoom.target_pan.x < 0 or pan_zoom.target_pan.y < 0:
-			pan_zoom.target_pan = Vector2(50, 40)
-			pan_zoom.current_pan = Vector2(50, 40)
-			pan_zoom.target_zoom = 1.0
-			pan_zoom.current_zoom = 1.0
+			pan_zoom.set_view(1.0, Vector2(50, 40), true)
 		preview_controller.rebuild_text()
 
 func _on_font_size_changed(val: float) -> void:

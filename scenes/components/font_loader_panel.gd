@@ -134,8 +134,8 @@ func _on_fallback_file_selected(path: String) -> void:
 
 func _load_font(path: String, is_primary: bool) -> void:
 	if is_primary:
-		primary_path_edit.text = path
-		AppState.load_primary_font(path)
+		if not AppState.load_primary_font(path):
+			refresh_from_app_state()
 	else:
 		AppState.add_fallback_font(path)
 

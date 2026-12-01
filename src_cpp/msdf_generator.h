@@ -14,6 +14,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <cstdint>
 
 namespace godot {
 
@@ -61,9 +62,9 @@ public:
     void cancel();
     bool is_running() const;
 
-    void _emit_progress(float p_progress);
-    void _emit_completed(const Ref<Image> &p_image, const Dictionary &p_metadata);
-    void _emit_failed(const String &p_error);
+    void _emit_progress(float p_progress, int64_t p_job_id);
+    void _emit_completed(const Ref<Image> &p_image, const Dictionary &p_metadata, int64_t p_job_id);
+    void _emit_failed(const String &p_error, int64_t p_job_id);
 
 protected:
     static void _bind_methods();
@@ -81,9 +82,10 @@ private:
     std::atomic<bool> running{false};
     std::atomic<bool> cancel_requested{false};
     std::atomic<float> progress{0.0f};
+    std::atomic<int64_t> current_job_id{0};
     mutable std::mutex data_mutex;
 
-    void _worker_thread_func();
+    void _worker_thread_func(int64_t p_job_id);
     static bool _load_file_bytes(const String &p_path, std::vector<uint8_t> &r_data);
 };
 

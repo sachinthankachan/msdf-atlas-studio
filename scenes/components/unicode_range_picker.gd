@@ -85,11 +85,16 @@ func _on_add_custom_pressed() -> void:
 
 	var from_val: int = _parse_codepoint(from_str)
 	var to_val: int = _parse_codepoint(to_str)
-	if from_val < 0 or to_val < 0:
-		_show_feedback("Invalid codepoint. Use hex (e.g. 0x0100) or decimal.", Color(1.0, 0.4, 0.4))
+	if from_val < 0 or to_val < 0 or from_val > 0x10FFFF or to_val > 0x10FFFF:
+		_show_feedback("Invalid codepoint. Use hex (0x0020..0x10FFFF) or decimal.", Color(1.0, 0.4, 0.4))
 		return
 	if to_val < from_val:
 		_show_feedback("Error: 'To' must be >= 'From' (%d < %d)." % [to_val, from_val], Color(1.0, 0.4, 0.4))
+		return
+
+	var count: int = to_val - from_val + 1
+	if count > 16384:
+		_show_feedback("Range too large (%d glyphs). Maximum 16384 per range." % count, Color(1.0, 0.4, 0.4))
 		return
 
 	var rng := Vector2i(from_val, to_val)
@@ -97,7 +102,6 @@ func _on_add_custom_pressed() -> void:
 		_show_feedback("Range 0x%04X..0x%04X already added." % [from_val, to_val], Color(1.0, 0.8, 0.3))
 		return
 
-	var count: int = to_val - from_val + 1
 	_custom_ranges.append(rng)
 	AppState.add_range(from_val, to_val)
 	_show_feedback("✓ Added 0x%04X..0x%04X (%d glyphs)" % [from_val, to_val, count], Color(0.4, 0.9, 0.5))
@@ -106,9 +110,29 @@ func _on_add_custom_pressed() -> void:
 	_refresh_custom_ranges_ui()
 	_update_count()
 
+func _is_protected_by_other_ranges(cp: int) -> bool:
+	var preset_ranges := [
+		[chk_ascii, 32, 126],
+		[chk_latin1, 160, 255],
+		[chk_latin_ext, 256, 383],
+		[chk_cyrillic, 1024, 1119],
+		[chk_greek, 880, 1023]
+	]
+	for entry in preset_ranges:
+		if entry[0].button_pressed and cp >= entry[1] and cp <= entry[2]:
+			return true
+	for rng in _custom_ranges:
+		if cp >= rng.x and cp <= rng.y:
+			return true
+	return false
+
 func _remove_custom_range(rng: Vector2i) -> void:
 	_custom_ranges.erase(rng)
-	AppState.remove_range(rng.x, rng.y)
+	var cp_set: Dictionary = {}
+	for cp in AppState.selected_codepoints:
+		if cp < rng.x or cp > rng.y or _is_protected_by_other_ranges(cp):
+			cp_set[cp] = true
+	AppState._update_codepoints_from_set(cp_set)
 	_show_feedback("Removed 0x%04X..0x%04X" % [rng.x, rng.y], Color(0.8, 0.8, 0.8))
 	_refresh_custom_ranges_ui()
 	_update_count()
@@ -147,7 +171,10 @@ func _show_feedback(msg: String, col: Color) -> void:
 
 func _parse_codepoint(s: String) -> int:
 	if s.begins_with("0x") or s.begins_with("0X"):
-		return s.hex_to_int()
+		var hex_body: String = s.substr(2)
+		if hex_body.is_empty() or not hex_body.is_valid_hex_number(false):
+			return -1
+		return hex_body.hex_to_int()
 	elif s.is_valid_int():
 		return s.to_int()
 	elif s.length() == 1:

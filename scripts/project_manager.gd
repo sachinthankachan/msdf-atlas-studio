@@ -29,20 +29,41 @@ static func make_relative_path(target_path: String, base_dir: String) -> String:
 		return target_path
 	if base_dir.is_empty():
 		return target_path
-	var norm_target := target_path.replace("\\", "/")
-	var norm_base := base_dir.replace("\\", "/")
-	if not norm_base.ends_with("/"):
-		norm_base += "/"
-	if norm_target.begins_with(norm_base):
-		return norm_target.substr(norm_base.length())
-	return norm_target.get_file()
+	var norm_target := target_path.replace("\\", "/").simplify_path()
+	var norm_base := base_dir.replace("\\", "/").simplify_path()
+	if norm_base.ends_with("/"):
+		norm_base = norm_base.left(norm_base.length() - 1)
+	if norm_target.begins_with(norm_base + "/"):
+		return norm_target.substr(norm_base.length() + 1)
+
+	var base_parts := norm_base.split("/", false)
+	var target_parts := norm_target.split("/", false)
+	if base_parts.is_empty() or target_parts.is_empty():
+		return norm_target.get_file()
+	# on windows paths on different drive letters cannot be made relative
+	if base_parts[0].ends_with(":") and target_parts[0].ends_with(":") and base_parts[0].to_lower() != target_parts[0].to_lower():
+		return norm_target
+
+	var common := 0
+	var limit := mini(base_parts.size(), target_parts.size())
+	while common < limit and base_parts[common] == target_parts[common]:
+		common += 1
+	if common == 0 and norm_base.begins_with("/"):
+		return norm_target
+
+	var rel_parts: PackedStringArray = []
+	for _i in range(common, base_parts.size()):
+		rel_parts.append("..")
+	for i in range(common, target_parts.size()):
+		rel_parts.append(target_parts[i])
+	return "/".join(rel_parts)
 
 static func resolve_font_path(saved_path: String, rel_path: String, project_dir: String) -> String:
 	if FileAccess.file_exists(saved_path):
 		return saved_path
 	if not project_dir.is_empty():
 		if not rel_path.is_empty():
-			var resolved_rel := project_dir.path_join(rel_path)
+			var resolved_rel := project_dir.path_join(rel_path).simplify_path()
 			if FileAccess.file_exists(resolved_rel):
 				return resolved_rel
 		var filename_only := project_dir.path_join(saved_path.get_file())

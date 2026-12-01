@@ -84,14 +84,6 @@ func _ready() -> void:
 	_update_sidebar_for_tab(tab_container.current_tab)
 	export_button.pressed.connect(_on_export_button_pressed)
 
-func _setup_window_icon() -> void:
-	if ResourceLoader.exists("res://icon.svg"):
-		var icon_tex = load("res://icon.svg") as Texture2D
-		if icon_tex:
-			var img = icon_tex.get_image()
-			if img:
-				DisplayServer.set_icon(img)
-
 	if AppState:
 		AppState.generation_started.connect(_on_gen_started)
 		AppState.generation_completed.connect(_on_gen_completed)
@@ -99,9 +91,19 @@ func _setup_window_icon() -> void:
 		AppState.generation_cancelled.connect(_on_gen_cancelled)
 		AppState.glyph_selected.connect(_on_glyph_selected)
 		AppState.status_message_updated.connect(_on_status_updated)
+		if AppState.has_signal("kerning_updated"):
+			AppState.kerning_updated.connect(_on_kerning_updated)
 
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
 	call_deferred("_update_dynamic_layout")
+
+func _setup_window_icon() -> void:
+	if ResourceLoader.exists("res://icon.svg"):
+		var icon_tex = load("res://icon.svg") as Texture2D
+		if icon_tex:
+			var img = icon_tex.get_image()
+			if img:
+				DisplayServer.set_icon(img)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_RESIZED or what == NOTIFICATION_WM_SIZE_CHANGED:
@@ -399,20 +401,12 @@ func _execute_save_project(path: String) -> void:
 		AppState.status_message_updated.emit("✓ Project saved: %s" % final_path.get_file())
 		_update_window_title()
 	else:
-		var err_dlg := AcceptDialog.new()
-		err_dlg.title = "Save Error"
-		err_dlg.dialog_text = "Failed to save project file (Error %d)." % err
-		add_child(err_dlg)
-		err_dlg.popup_centered()
+		_show_message_dialog("Save Error", "Failed to save project file (Error %d)." % err)
 
 func _on_open_project_file_selected(path: String) -> void:
 	var res: Dictionary = MSDFProjectManager.load_project(path)
 	if res.get("error", OK) != OK:
-		var err_dlg := AcceptDialog.new()
-		err_dlg.title = "Open Error"
-		err_dlg.dialog_text = res.get("error_message", "Failed to load project file.")
-		add_child(err_dlg)
-		err_dlg.popup_centered()
+		_show_message_dialog("Open Error", res.get("error_message", "Failed to load project file."))
 		return
 
 	var data: Dictionary = res.get("data", {})
@@ -448,7 +442,6 @@ func _on_open_project_file_selected(path: String) -> void:
 func _sync_shader_controls_from_app_state() -> void:
 	text_color_picker.color = AppState.shader_params.get("text_color", Color.WHITE)
 	outline_color_picker.color = AppState.shader_params.get("outline_color", Color.BLACK)
-	shadow_color_picker.color = AppState.shader_params.get("shadow_color", Color(0, 0, 0, 0.5))
 	var ot: float = float(AppState.shader_params.get("outline_thickness", 0.0))
 	outline_chk.button_pressed = ot > 0.001
 	outline_thickness_slider.value = ot
@@ -458,6 +451,7 @@ func _sync_shader_controls_from_app_state() -> void:
 
 	var sc: Color = AppState.shader_params.get("shadow_color", Color(0, 0, 0, 0.5))
 	shadow_chk.button_pressed = sc.a > 0.001
+	shadow_color_picker.color = sc if sc.a > 0.001 else Color(sc.r, sc.g, sc.b, 0.5)
 	var s_dist: float = float(AppState.shader_params.get("shadow_distance", 4.24))
 	var s_ang: float = float(AppState.shader_params.get("shadow_angle", 45.0))
 	shadow_distance_slider.value = s_dist
@@ -487,8 +481,7 @@ func _on_view_menu_id_pressed(id: int) -> void:
 			if tab_container.current_tab == 0:
 				atlas_viewport.pan_zoom.center_view()
 			elif tab_container.current_tab == 1:
-				text_preview.pan_zoom.target_zoom = 1.0
-				text_preview.pan_zoom.target_pan = Vector2(50, 40)
+				text_preview.pan_zoom.set_view(1.0, Vector2(50, 40))
 		1:
 			if tab_container.current_tab == 0:
 				atlas_viewport.pan_zoom.fit_to_view()
@@ -568,14 +561,24 @@ func _update_dynamic_layout() -> void:
 		else:
 			center_right_split.split_offset = int(current_w)
 
+func _show_message_dialog(dlg_title: String, msg: String) -> void:
+	var dlg := AcceptDialog.new()
+	dlg.title = dlg_title
+	dlg.dialog_text = msg
+	var cleanup := func():
+		if is_instance_valid(dlg):
+			dlg.queue_free()
+	dlg.confirmed.connect(cleanup)
+	dlg.canceled.connect(cleanup)
+	dlg.close_requested.connect(cleanup)
+	add_child(dlg)
+	dlg.popup_centered()
+
 func _on_help_menu_id_pressed(id: int) -> void:
 	if id == 0:
-		var dlg: AcceptDialog = AcceptDialog.new()
-		dlg.title = "About MSDF Atlas Studio"
 		var app_ver: String = ProjectSettings.get_setting("application/config/version", "1.0.0")
-		dlg.dialog_text = "MSDF Atlas Studio v%s\nCreated by Sachin Thankachan\n\nGodot 4 & C++ GDExtension MSDF Atlas Generator\nWraps Viktor Chlumsky's msdf-atlas-gen and FreeType." % app_ver
-		add_child(dlg)
-		dlg.popup_centered()
+		var msg := "MSDF Atlas Studio v%s\nCreated by Sachin Thankachan\n\nGodot 4 & C++ GDExtension MSDF Atlas Generator\nWraps Viktor Chlumsky's msdf-atlas-gen and FreeType." % app_ver
+		_show_message_dialog("About MSDF Atlas Studio", msg)
 
 func _on_gen_started() -> void:
 	status_worker_lbl.text = "Thread: Generating..."
@@ -613,6 +616,9 @@ func _on_gen_completed(_img: Image, metadata: Dictionary) -> void:
 	var efficiency: float = (glyph_area / total_area) * 100.0 if total_area > 0 else 0.0
 	metrics_packed_lbl.text = "%.1f%%" % efficiency
 
+func _on_kerning_updated(kerning: Array) -> void:
+	metrics_kerning_lbl.text = "%d pairs" % kerning.size()
+
 func _on_gen_failed(error_msg: String) -> void:
 	status_worker_lbl.text = "Thread: Error"
 	status_worker_lbl.modulate = Color(1.0, 0.4, 0.4)
@@ -634,7 +640,7 @@ func _on_glyph_selected(g: Dictionary) -> void:
 
 	var cp: int = g.get("unicode", 0)
 	var disp_str: String = "␣"
-	if cp >= 32 and (cp < 127 or cp >= 160) and (cp < 0xD800 or cp > 0xDFFF):
+	if cp >= 32 and cp <= 0x10FFFF and (cp < 127 or cp >= 160) and (cp < 0xD800 or cp > 0xDFFF):
 		disp_str = String.chr(cp)
 	char_tile_lbl.text = disp_str
 	if g.get("missing", false):
@@ -671,14 +677,14 @@ func _update_sidebar_for_tab(tab: int) -> void:
 		inspector_title.visible = false
 		inspector_section.visible = false
 		inspector_sep.visible = false
-		# Put live shader effects first so the user sees preview settings immediately
+		# put live shader effects first in preview mode
 		right_sidebar_vbox.move_child(shader_title, 0)
 		right_sidebar_vbox.move_child(shader_section, 1)
 		right_sidebar_vbox.move_child(metrics_sep, 2)
 		right_sidebar_vbox.move_child(metrics_title, 3)
 		right_sidebar_vbox.move_child(metrics_section, 4)
 	else:
-		# Restore glyph inspector at the top for Atlas View (0) and Glyph Grid (2)
+		# restore glyph inspector at the top for atlas view and glyph grid
 		right_sidebar_vbox.move_child(inspector_title, 0)
 		right_sidebar_vbox.move_child(inspector_section, 1)
 		right_sidebar_vbox.move_child(inspector_sep, 2)
